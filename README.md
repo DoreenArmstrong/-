@@ -1,124 +1,124 @@
-# 蓝牙遥控小车 · 第 __ 组
+# 蓝牙小车 · 26秋
 
-一辆 236×150mm 的四驱差速小车，用 Android 手机通过 **HC-05 经典蓝牙**实时遥控，
-在封闭窄道赛道上跑完一圈计时。
+一台手机 App 遥控的差速小车：手机通过经典蓝牙 SPP 发送 8 字节定长帧，车端 STM32F103C8T6 解析后驱动 TB6612 控制左右轮，实现前进、后退、左转、右转、停止。
+
+比赛：单圈竞速，遥控跑完赛道，用时短者胜。
 
 ---
 
-## 一、快速了解
+## 团队成员与分工
 
-| 项目 | 内容 |
+> 规则要求：按成员逐一写明**实际完成的工作、对应文件或模块、主要贡献**，不能只写"参与""协助"。
+
+| 成员 | 负责方向 | 具体工作 | 对应文件 / 目录 |
+|---|---|---|---|
+| 【姓名·车端固件】 | **车端固件** | STM32 固件：USART2 单字节中断收发（无轮询阻塞）、8 字节分帧状态机（校验失败只丢 1 字节重新对齐）、异或校验、差速混控、200ms 失联停车、ESTOP 急停（实测油门 80 + 急停位 → 输出 0）、遥测回帧（实测 `5A 01 32 32 01 00 00 5A`）、上电自检（左轮 1s → 右轮 1s）、死区补偿（参数待标定）；主机端单元测试 18 项全过（含 300 轮随机切分） | `software/firmware/Core/Src/{ble,motor,main}.c`、`software/tools/test_ble.c` |
+| 【姓名·手机 App】 | **手机 App** | 设计 8 字节通信协议 v1.3；实现蓝牙 SPP 连接（断线自动重连、安全/不安全双尝试）、字节流分帧解析、20Hz 定频发帧、指数曲线 + 速度-转向联动 + 变化率限制、ESTOP 急停自锁、蠕行、圈速计时、延迟/丢包统计、**诊断面板**（自动检测蓝牙/权限/配对/连接/遥测故障并提示找谁修）；联调工具（Python 假车、分帧器模糊测试、C 参考实现）；与车端对齐协议并修复校验和取反等问题 | `software/protocol.md`、`software/android/`、`software/tools/` |
+| 【姓名·硬件】 | **硬件** | 元器件选型、电路连接、TB6612 与电机接线、供电方案、PCB 绘制与焊接（如有） | `hardware/` |
+| 【姓名·结构】 | **结构** | 车架设计、电机与电池固定、轮距轴距、尺寸控制（≤250×250mm） | `structure/` |
+
+> 每人至少写 2~3 句具体做过什么，附上能点开的文件路径。
+
+---
+
+## 手机 App 具体贡献（评审可点开逐条核对）
+
+源码：`software/android/app/src/main/java/com/team/carcontrol/`
+
+| 文件 | 实现内容 |
 |---|---|
-| 主控 | STM32F103C8T6 |
-| 无线 | HC-05（经典蓝牙 SPP 串口透传，**不是 BLE**） |
-| 驱动 | TB6612FNG + 4× TT 马达（两侧并联，差速转向） |
-| 上位机 | 自研 Android App（纯 Java，零第三方依赖） |
-| 通信 | 8 字节二进制帧，手机 20Hz 定频发送，车端收到即回 |
-| 车体 | 3D 打印底盘 236×150mm（规则限 250×250，车轮不计入） |
-| 赛道 | 绿色地胶 + 黑色泡沫挡墙，回旋式窄道，硬折角，单圈计时 |
+| `Protocol.java` | 8 字节帧编解码、异或校验、int8 有符号处理、遥测 flags 解析 |
+| `FrameParser.java` | 蓝牙字节流分帧状态机；校验失败只丢 1 字节重新对齐，避免连带丢帧（蓝牙 SPP 是字节流，一次 read ≠ 一帧） |
+| `SppLink.java` | 经典蓝牙 SPP（`BluetoothSocket`/RFCOMM），断线自动重连，安全/不安全连接双尝试兼容 HC-05 克隆板 |
+| `UdpLink.java` | UDP 调试通道，无车时连电脑上的假车联调（连接逻辑放子线程，避免 NetworkOnMainThread） |
+| `AxisView.java` | 自绘推杆控件：死区、松手回中动画、指数曲线 |
+| `MainActivity.java` | 横屏界面、20Hz 定频发包（非"手指动了才发"）、指数曲线、速度-转向联动、转向变化率限制、急停自锁（ESTOP bit1）、蠕行、圈速计时、延迟/丢包统计、诊断面板 |
+
+协议文档：`software/protocol.md`（v1.3，与车端接口说明一致）；车端参考实现：`software/firmware/protocol_stm32.c/.h`（9 组 gcc 测试全过）。
+
+已编译成品：`software/android/dist/CarControl-v0.6.apk`（minSdk 26，零第三方依赖，25KB）。
 
 ---
 
-## 二、目录结构
+## 系统架构
+
+```
+手机 App
+   │  经典蓝牙 SPP（HC-05，9600 8N1）
+   ▼
+HC-05 模块
+   │  USART2：PA2=TX / PA3=RX
+   ▼
+STM32F103C8T6  ──── TIM3 PWM ────▶  TB6612FNG  ────▶  左电机 AO1/AO2
+   │                              │                  └▶  右电机 BO1/BO2
+   └──── 方向脚 PB0/PB1/PB10/PB11 ┘
+```
+
+| 项 | 值 |
+|---|---|
+| MCU | STM32F103C8T6，72MHz（HSE 8MHz × 9） |
+| 蓝牙 | HC-05，经典蓝牙 SPP（非 BLE），名称 `CAR01`，密码 `1234` |
+| 串口 | USART2，9600，8N1，无流控 |
+| 电机驱动 | TB6612FNG，PWM 1kHz |
+| 供电 | 锂电池经 TB6612 的 VM 给电机；单片机 5V 供电 |
+
+---
+
+## 通信协议（摘要）
+
+8 字节定长帧，双向：
+
+```
+[0] 帧头   手机→车 0xA5，车→手机 0x5A
+[1] seq    序号，原样回传
+[2] 油门   int8，-100~100（负数倒车）
+[3] 转向   int8，-100~100（正数右转）
+[4] flags  bit1 = ESTOP 急停
+[5] 保留
+[6] 保留
+[7] 校验 = 前 7 字节异或
+```
+
+- `left = clamp(throttle + steer)`，`right = clamp(throttle - steer)`；油门为 0 且转向非 0 时原地转向（窄道脱困）
+- **200ms 收不到合法帧 → 立即停车**（安全底线，只在车端实现才有效）
+- 每收到一帧回一帧遥测（seq / 左轮 / 右轮 / flags），手机据此算延迟和丢包率
+
+完整定义见 [`software/protocol.md`](software/protocol.md) 和 [`software/docs/车端接口说明_v1.md`](software/docs/车端接口说明_v1.md)。
+
+---
+
+## 目录结构
 
 ```
 .
-├── README.md            本文件
-├── software/            软件：协议、Android App、车端固件、调试工具
-│   ├── protocol.md          ← 通信协议 v1.2（唯一权威）
-│   ├── android/             Android 控制端
-│   ├── firmware/            车端协议实现（参考实现 + 集成说明）
-│   └── tools/               假车、假手机、分帧器（联调用）
-├── hardware/            硬件：原理图、PCB 源文件、物料表
-└── structure/           结构：3D 模型、打印参数
+├── README.md
+├── software/
+│   ├── protocol.md            通信协议 v1.3（权威文档）
+│   ├── android/               手机 App 工程 + 打包成品
+│   ├── firmware/              车端固件（Core/）+ 协议参考实现
+│   ├── docs/                  车端接口说明、项目总结
+│   └── tools/                 主机端测试、Python 假车联调工具
+├── hardware/                  元器件清单、接线表、PCB
+├── structure/                 车架模型、装配说明
+└── docs/                      组内协调文档
 ```
 
 ---
 
-## 三、系统架构
+## 构建与烧录
 
-```
-   ┌─────────────┐   经典蓝牙 SPP     ┌──────────────┐   PWM   ┌─────────┐
-   │  Android    │ ──── 8字节帧 ────▶ │ STM32F103C8T6│ ──────▶ │ TB6612  │
-   │  控制 App   │        20Hz        │  协议解析     │         │ 驱动    │
-   │             │ ◀─── 遥测帧 ───── │  差速混控     │         └────┬────┘
-   └─────────────┘                    │  200ms 失联停 │              │
-                                      └──────────────┘         ┌────▼────┐
-                                                               │ 4×TT马达 │
-                                                               └─────────┘
-```
+### 车端固件
 
-三条设计原则：
+1. 用 STM32CubeMX 打开 `software/firmware/he.ioc`，生成 MDK-ARM 工程
+2. 把 `software/firmware/Core/Src` 下的 `ble.c`、`motor.c`、`main.c` 覆盖进生成的工程
+3. 把 `Core/Inc` 下的 `ble.h`、`motor.h` 放到对应位置
+4. Keil 中编译（F7），ST-Link 下载（F8）
 
-1. **控制帧是"持续声明"不是"事件"** —— 手机每 50ms 发一次当前油门/转向，车端永远执行最新一帧。丢一帧无所谓，下一帧补上。
-2. **安全的最后一公里在车端** —— 200ms 收不到帧必须自己停。手机是安卓系统，可能被来电、通知打断，依赖手机的保护不算保护。
-3. **编解码与传输层解耦** —— 8 字节帧格式与"走蓝牙还是走 UDP"无关，所以能用一个 Python 假车在电脑上模拟整条链路。
+> 注意：`main.c` 里所有自定义代码都在 `USER CODE BEGIN/END` 区块内，CubeMX 重新生成不会覆盖。
 
----
+### 手机 App
 
-## 四、各成员实际完成的工作
-
-> 规则要求：按成员逐一写明**实际完成的工作、对应文件或模块、主要贡献**，
-> 不接受"参与""协助"这类模糊描述。下面每一节都要能指到具体文件。
-
-### 4.1 结构 —— 【姓名】
-
-<!-- ⚠ 待填。按下面的粒度写，每条都要能指到文件或具体数值 -->
-
-- 3D 建模并打印车体底盘（`structure/chassis.stl` / `structure/chassis.step`）
-- 底盘尺寸 236×150mm，为满足规则 250×250mm 的外接矩形限制，预留 14mm 余量
-- 设计 4 个电机座，适配 TT 马达，孔距 __mm
-- 打印参数：PLA / 层高 0.2mm / 填充 30% / 打印 __ 小时
-- 装配后实测外接矩形 __×__mm
-
-### 4.2 嵌硬 —— 【姓名】
-
-<!-- ⚠ 待填 -->
-
-- 绘制原理图与 PCB（`hardware/schematic.pdf` / `hardware/pcb/`）
-- 完成焊接与调试，电机电源与单片机/蓝牙电源分路供电（共地）
-- TB6612FNG 双路电机驱动接线，PWM 频率 __kHz
-- 降压模块输出 5V/3.3V，实测空载 __V / 带载 __V
-- HC-05 电平与接线：3.3V 直连，TX/RX 交叉
-
-### 4.3 嵌软 —— 【姓名】
-
-<!-- ⚠ 待填 -->
-
-- 基于 `software/firmware/protocol_stm32.c` 实现串口分帧状态机（`software/firmware/`）
-- 实现 200ms 失联保护：超时油门归零回到 IDLE（见协议第 6 节）
-- 实现差速混控 `proto_mix()`，支持油门为 0 时原地转向
-- 电机 PWM 输出与死区补偿，死区占空比 __%
-- 遥测帧上报：速度、电压、yaw、状态位
-
-### 4.4 上位机 / Android App —— ✅ 已完成
-
-- **设计并实现 8 字节二进制通信协议**（`software/protocol.md`，v1.2）
-  - 控制帧 / 遥测帧字段定义、XOR 校验、seq 回显机制
-  - 定义"字节流分帧"规则：蓝牙 SPP 是连续字节流，一次 read 不等于一帧
-- **Android 控制端**（`software/android/`，纯 Java + 原生 View，零第三方依赖）
-  - `Protocol.java` — 帧编解码、XOR 校验、int8 有符号处理
-  - `FrameParser.java` — 字节流分帧状态机；校验失败时只丢 1 字节重新对齐，避免连带丢帧
-  - `SppLink.java` — 经典蓝牙 SPP 连接（`BluetoothSocket`/RFCOMM），断线自动重连，安全/不安全连接双尝试兼容 HC-05 克隆板
-  - `UdpLink.java` — UDP 调试通道，用于无车联调
-  - `AxisView.java` — 自绘推杆控件，含死区、松手回中动画
-  - `MainActivity.java` — 横屏控制界面、20Hz 定频发包、指数曲线、速度-转向联动、转向变化率限制、急停自锁、蠕行、圈速计时、延迟/丢包统计
-- **联调工具链**（`software/tools/`）
-  - `framing.py` — 分帧参考实现，含 300 轮随机切分/粘包模糊测试
-  - `fake_car.py` — Python 假车，模拟车端行为（含 200ms 看门狗、丢包/延迟注入）
-  - `test_client.py` — 假手机，可在没有 Android 设备时验证车端
-- **车端参考实现**（`software/firmware/`）
-  - `protocol_stm32.c/.h` — 逐字节分帧状态机 + 差速混控，只用 `<stdint.h>`
-  - `test_protocol.c` — 9 组单元测试（拆包、粘包、垃圾前缀、坏校验重对齐、限幅）
-- 负责与嵌软对接协议、排查校验和取反等问题
-
----
-
-## 五、快速开始
-
-### 编译 App
-
-需要 JDK 17 + Android SDK（platform-35 / build-tools 34）+ Gradle 8.9。
+需要 JDK 17 + Android SDK（platform-35 / build-tools 34）+ Gradle 8.9，或直接用 Android Studio 打开 `software/android/`。
 
 ```bash
 cd software/android
@@ -126,36 +126,37 @@ gradle assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
 
-或者直接用 Android Studio 打开 `software/android/` 目录。
-
-### 没有车也能联调
-
-```bash
-cd software/tools
-python fake_car.py --gui          # 电脑上模拟一辆车
-```
-
-手机 App → 连接 → UDP 调试 → 输入 `电脑IP:9000`。
-
-### 车端集成
-
-见 `software/firmware/协议-车端实现.md`，把 `protocol_stm32.c/.h` 拷进工程，
-串口中断里逐字节喂 `proto_feed_byte()`。
+完整步骤（含手机端蓝牙配对、权限设置）见 [`software/android/如何安装和运行.md`](software/android/如何安装和运行.md)。
 
 ---
 
-## 六、通信协议
+## 没有车也能联调
 
-完整定义见 [`software/protocol.md`](software/protocol.md) v1.2。
+车端和 App 可以各自独立开发验证：
 
-| 帧 | 方向 | 长度 | 帧头 |
-|---|---|---|---|
-| 控制帧 | 手机 → 车 | 8 字节 | `0xA5` |
-| 遥测帧 | 车 → 手机 | 8 字节 | `0x5A` |
+```bash
+# 电脑上跑一个"假车"（模拟车端行为，含 200ms 看门狗、丢包/延迟注入）
+cd software/tools
+python fake_car.py --gui
 
-关键约束：
+# App 里：连接 → UDP 调试 → 输入电脑 IP:9000
+```
 
-- 手机 **20Hz 定频**发送，不依赖"手指动了才发"
-- 车端 **200ms 收不到合法帧 → 立即停车**
-- `flags.ARM` 必须每帧为 1 才允许出力（双保险）
-- 校验为前 7 字节**纯异或**（不取反）
+分帧器自测（300 轮随机切分/粘包/垃圾字节）：`python software/tools/framing.py`
+
+车端协议参考实现自测（gcc，9 组）：`gcc software/firmware/test_protocol.c software/firmware/protocol_stm32.c -o t && ./t`
+
+---
+
+## 比赛信息
+
+| 项 | 内容 |
+|---|---|
+| 比赛日期 | 12 月 6 日 |
+| 形式 | 单圈竞速，每队两次计时机会，取较好成绩 |
+| 计时方式 | 越线开始、再次越线结束 |
+| 尺寸限制 | 除车轮外，平面投影 ≤ 250mm × 250mm |
+| 外部干预 | 用手碰车每次罚 7 秒，3 次作废该次成绩 |
+| 仓库要求 | Public；根目录含 software/、hardware/、structure/；README 按成员写明具体工作 |
+
+**时间节点：12/5 前提交仓库；12/6 比赛。**

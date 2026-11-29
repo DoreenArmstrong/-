@@ -28,3 +28,22 @@ __pycache__/
 # 临时文件
 *.tmp
 *.log
+
+# Keil / MDK 编译产物（车端固件）
+Objects/
+Listings/
+DebugConfig/
+RTE/
+*.o
+*.d
+*.crf
+*.dep
+*.axf
+*.hex
+*.bin
+*.map
+*.lnp
+*.lst
+*.htm
+*.build_log.htm
+*.uvguix.*
