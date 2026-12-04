@@ -17,7 +17,7 @@
 
 ---
 
-## 手机 App 具体贡献（评审可点开逐条核对）
+## 手机 App 具体贡献
 
 源码：`software/android/app/src/main/java/com/team/carcontrol/`
 
